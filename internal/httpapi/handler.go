@@ -33,6 +33,7 @@ func (h *Handler) Routes() *http.ServeMux {
 
 	mux.HandleFunc("GET /health", h.healthHandler)
 	mux.HandleFunc("POST /links", h.createLinkHandler)
+	mux.HandleFunc("GET /{code}", h.redirectHandler)
 
 	return mux
 }
@@ -148,6 +149,50 @@ func (h *Handler) createLinkHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeError(w, http.StatusInternalServerError, "failed to generate unique short code")
+}
+
+func (h *Handler) redirectHandler(w http.ResponseWriter, r *http.Request) {
+	code := strings.TrimSpace(r.PathValue("code"))
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "code is required")
+		return
+	}
+
+	originalURL, err := h.redis.GetOriginalURL(r.Context(), code)
+	if err == nil {
+		if err := h.db.IncrementClickCount(r.Context(), code); err != nil {
+			log.Printf("failed to increment click count from cache hit: %v", err)
+		}
+
+		http.Redirect(w, r, originalURL, http.StatusFound)
+		return
+	}
+
+	if !errors.Is(err, cache.ErrCacheMiss) {
+		log.Printf("failed to get link from redis: %v", err)
+	}
+
+	link, err := h.db.GetActiveLinkByCode(r.Context(), code)
+	if err != nil {
+		if errors.Is(err, storage.ErrLinkNotFound) {
+			writeError(w, http.StatusNotFound, "link not found")
+			return
+		}
+
+		log.Printf("failed to get link by code: %v", err)
+		writeError(w, http.StatusInternalServerError, "failed to get link")
+		return
+	}
+
+	if err := h.redis.SetOriginalURL(r.Context(), code, link.OriginalURL, 24*time.Hour); err != nil {
+		log.Printf("failed to cache original url: %v", err)
+	}
+
+	if err := h.db.IncrementClickCount(r.Context(), code); err != nil {
+		log.Printf("failed to increment click count: %v", err)
+	}
+
+	http.Redirect(w, r, link.OriginalURL, http.StatusFound)
 }
 
 func isValidHTTPURL(rawURL string) bool {
