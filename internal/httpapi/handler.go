@@ -2,9 +2,14 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"log"
+	"math/big"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/denesis0-0/url-shortener-api/internal/cache"
@@ -27,6 +32,7 @@ func (h *Handler) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", h.healthHandler)
+	mux.HandleFunc("POST /links", h.createLinkHandler)
 
 	return mux
 }
@@ -36,6 +42,21 @@ type HealthResponse struct {
 	App      string `json:"app"`
 	Database string `json:"database"`
 	Redis    string `json:"redis"`
+}
+
+type CreateLinkRequest struct {
+	URL string `json:"url"`
+}
+
+type LinkResponse struct {
+	ID          string    `json:"id"`
+	Code        string    `json:"code"`
+	OriginalURL string    `json:"original_url"`
+	ShortURL    string    `json:"short_url"`
+	IsActive    bool      `json:"is_active"`
+	ClickCount  int64     `json:"click_count"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 type ErrorResponse struct {
@@ -73,6 +94,108 @@ func (h *Handler) healthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, statusCode, response)
+}
+
+func (h *Handler) createLinkHandler(w http.ResponseWriter, r *http.Request) {
+	var request CreateLinkRequest
+
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+
+	request.URL = strings.TrimSpace(request.URL)
+
+	if request.URL == "" {
+		writeError(w, http.StatusBadRequest, "url is required")
+		return
+	}
+
+	if !isValidHTTPURL(request.URL) {
+		writeError(w, http.StatusBadRequest, "url must be a valid http or https URL")
+		return
+	}
+
+	var link storage.Link
+	var err error
+
+	for attempt := 0; attempt < 5; attempt++ {
+		code, genErr := generateCode(6)
+		if genErr != nil {
+			log.Printf("failed to generate code: %v", genErr)
+			writeError(w, http.StatusInternalServerError, "failed to generate short code")
+			return
+		}
+
+		link, err = h.db.CreateLink(r.Context(), storage.CreateLinkParams{
+			Code:        code,
+			OriginalURL: request.URL,
+		})
+
+		if err == nil {
+			response := linkToResponse(r, link)
+			writeJSON(w, http.StatusCreated, response)
+			return
+		}
+
+		if errors.Is(err, storage.ErrCodeAlreadyExists) {
+			continue
+		}
+
+		log.Printf("failed to create link: %v", err)
+		writeError(w, http.StatusInternalServerError, "failed to create link")
+		return
+	}
+
+	writeError(w, http.StatusInternalServerError, "failed to generate unique short code")
+}
+
+func isValidHTTPURL(rawURL string) bool {
+	parsedURL, err := url.ParseRequestURI(rawURL)
+	if err != nil {
+		return false
+	}
+
+	return parsedURL.Scheme == "http" || parsedURL.Scheme == "https"
+}
+
+func generateCode(length int) (string, error) {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+	result := make([]byte, length)
+
+	for i := 0; i < length; i++ {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			return "", err
+		}
+
+		result[i] = alphabet[n.Int64()]
+	}
+
+	return string(result), nil
+}
+
+func linkToResponse(r *http.Request, link storage.Link) LinkResponse {
+	return LinkResponse{
+		ID:          link.ID,
+		Code:        link.Code,
+		OriginalURL: link.OriginalURL,
+		ShortURL:    buildShortURL(r, link.Code),
+		IsActive:    link.IsActive,
+		ClickCount:  link.ClickCount,
+		CreatedAt:   link.CreatedAt,
+		UpdatedAt:   link.UpdatedAt,
+	}
+}
+
+func buildShortURL(r *http.Request, code string) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+
+	return scheme + "://" + r.Host + "/" + code
 }
 
 func writeJSON(w http.ResponseWriter, statusCode int, data any) {
