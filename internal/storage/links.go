@@ -112,3 +112,33 @@ func (p *Postgres) IncrementClickCount(ctx context.Context, code string) error {
 
 	return nil
 }
+
+func (p *Postgres) GetLinkByCode(ctx context.Context, code string) (Link, error) {
+	query := `
+		SELECT id::text, code, original_url, is_active, click_count, created_at, updated_at
+		FROM links
+		WHERE code = $1
+	`
+
+	var link Link
+
+	err := p.Pool.QueryRow(ctx, query, code).Scan(
+		&link.ID,
+		&link.Code,
+		&link.OriginalURL,
+		&link.IsActive,
+		&link.ClickCount,
+		&link.CreatedAt,
+		&link.UpdatedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Link{}, ErrLinkNotFound
+		}
+
+		return Link{}, err
+	}
+
+	return link, nil
+}

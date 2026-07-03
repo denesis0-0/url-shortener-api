@@ -32,7 +32,11 @@ func (h *Handler) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", h.healthHandler)
+
 	mux.HandleFunc("POST /links", h.createLinkHandler)
+	mux.HandleFunc("GET /links/{code}", h.getLinkHandler)
+	mux.HandleFunc("GET /links/{code}/stats", h.getLinkStatsHandler)
+
 	mux.HandleFunc("GET /{code}", h.redirectHandler)
 
 	return mux
@@ -58,6 +62,14 @@ type LinkResponse struct {
 	ClickCount  int64     `json:"click_count"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type LinkStatsResponse struct {
+	Code       string    `json:"code"`
+	IsActive   bool      `json:"is_active"`
+	ClickCount int64     `json:"click_count"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 type ErrorResponse struct {
@@ -193,6 +205,58 @@ func (h *Handler) redirectHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Redirect(w, r, link.OriginalURL, http.StatusFound)
+}
+
+func (h *Handler) getLinkHandler(w http.ResponseWriter, r *http.Request) {
+	code := strings.TrimSpace(r.PathValue("code"))
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "code is required")
+		return
+	}
+
+	link, err := h.db.GetLinkByCode(r.Context(), code)
+	if err != nil {
+		if errors.Is(err, storage.ErrLinkNotFound) {
+			writeError(w, http.StatusNotFound, "link not found")
+			return
+		}
+
+		log.Printf("failed to get link: %v", err)
+		writeError(w, http.StatusInternalServerError, "failed to get link")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, linkToResponse(r, link))
+}
+
+func (h *Handler) getLinkStatsHandler(w http.ResponseWriter, r *http.Request) {
+	code := strings.TrimSpace(r.PathValue("code"))
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "code is required")
+		return
+	}
+
+	link, err := h.db.GetLinkByCode(r.Context(), code)
+	if err != nil {
+		if errors.Is(err, storage.ErrLinkNotFound) {
+			writeError(w, http.StatusNotFound, "link not found")
+			return
+		}
+
+		log.Printf("failed to get link stats: %v", err)
+		writeError(w, http.StatusInternalServerError, "failed to get link stats")
+		return
+	}
+
+	response := LinkStatsResponse{
+		Code:       link.Code,
+		IsActive:   link.IsActive,
+		ClickCount: link.ClickCount,
+		CreatedAt:  link.CreatedAt,
+		UpdatedAt:  link.UpdatedAt,
+	}
+
+	writeJSON(w, http.StatusOK, response)
 }
 
 func isValidHTTPURL(rawURL string) bool {
