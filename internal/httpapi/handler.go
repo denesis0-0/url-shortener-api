@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -111,6 +112,10 @@ func (h *Handler) healthHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createLinkHandler(w http.ResponseWriter, r *http.Request) {
+	if !h.allowCreateLinkRequest(w, r) {
+		return
+	}
+
 	var request CreateLinkRequest
 
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -332,6 +337,46 @@ func buildShortURL(r *http.Request, code string) string {
 	}
 
 	return scheme + "://" + r.Host + "/" + code
+}
+
+func (h *Handler) allowCreateLinkRequest(w http.ResponseWriter, r *http.Request) bool {
+	const limit int64 = 10
+	const window = time.Minute
+
+	ip := clientIP(r)
+	key := "create_link:" + ip
+
+	allowed, _, err := h.redis.Allow(r.Context(), key, limit, window)
+	if err != nil {
+		log.Printf("failed to check rate limit: %v", err)
+		return true
+	}
+
+	if !allowed {
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return false
+	}
+
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	if value := strings.TrimSpace(r.Header.Get("X-Real-IP")); value != "" {
+		return value
+	}
+
+	if value := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); value != "" {
+		parts := strings.Split(value, ",")
+		return strings.TrimSpace(parts[0])
+	}
+
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+
+	return host
 }
 
 func writeJSON(w http.ResponseWriter, statusCode int, data any) {
