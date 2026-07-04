@@ -31,6 +31,22 @@ services:
       timeout: 5s
       retries: 5
 
+  api:
+    build: .
+    container_name: url-shortener-api
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgres://shortener:shortener@postgres:5432/shortener?sslmode=disable
+      REDIS_ADDR: redis:6379
+      REDIS_PASS: ""
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
 volumes:
   url_shortener_postgres_data:
   url_shortener_redis_data:
