@@ -47,6 +47,18 @@ services:
       redis:
         condition: service_healthy
 
+  swagger-ui:
+    image: swaggerapi/swagger-ui
+    container_name: url-shortener-swagger-ui
+    environment:
+      URL: /docs/openapi.yaml
+    ports:
+      - "8084:8080"
+    volumes:
+      - ./docs:/usr/share/nginx/html/docs
+    depends_on:
+      - api
+
 volumes:
   url_shortener_postgres_data:
   url_shortener_redis_data:

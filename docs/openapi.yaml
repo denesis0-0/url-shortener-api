@@ -1,0 +1,351 @@
+openapi: 3.1.0
+
+info:
+  title: URL Shortener API
+  version: 1.0.0
+  description: |
+    Backend API для сокращения ссылок.
+
+    Сервис позволяет создавать короткие ссылки, выполнять redirect по короткому коду,
+    смотреть информацию о ссылке, получать статистику переходов и деактивировать ссылки.
+
+    В проекте используются PostgreSQL для хранения данных и Redis для кэширования
+    редиректов и rate limiting.
+
+servers:
+  - url: http://localhost:8080
+    description: Local API server
+
+tags:
+  - name: Health
+    description: Проверка состояния приложения
+  - name: Links
+    description: Управление короткими ссылками
+  - name: Redirect
+    description: Переход по короткой ссылке
+
+paths:
+  /health:
+    get:
+      tags:
+        - Health
+      summary: Проверить состояние API, PostgreSQL и Redis
+      responses:
+        "200":
+          description: Все компоненты доступны
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example:
+                status: ok
+                app: url-shortener-api
+                database: ok
+                redis: ok
+        "503":
+          description: Один из компонентов недоступен
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /links:
+    post:
+      tags:
+        - Links
+      summary: Создать короткую ссылку
+      description: |
+        Создает короткий код для переданного URL.
+
+        Для этого endpoint используется Redis rate limiting:
+        один IP может создать ограниченное количество ссылок за минуту.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLinkRequest"
+            example:
+              url: "https://example.com/some/very/long/path"
+      responses:
+        "201":
+          description: Ссылка создана
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkResponse"
+        "400":
+          description: Некорректный URL или тело запроса
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: url must be a valid http or https URL
+        "429":
+          description: Превышен лимит создания ссылок
+          headers:
+            Retry-After:
+              description: Через сколько секунд можно повторить запрос
+              schema:
+                type: string
+                example: "60"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: rate limit exceeded
+        "500":
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /links/{code}:
+    get:
+      tags:
+        - Links
+      summary: Получить информацию о ссылке
+      parameters:
+        - $ref: "#/components/parameters/Code"
+      responses:
+        "200":
+          description: Информация о ссылке
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkResponse"
+        "404":
+          description: Ссылка не найдена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: link not found
+        "500":
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    delete:
+      tags:
+        - Links
+      summary: Деактивировать короткую ссылку
+      description: |
+        Ссылка не удаляется физически из базы данных.
+
+        Поле `is_active` становится `false`, а запись в Redis-кэше удаляется.
+        После этого redirect по этому коду больше не работает.
+      parameters:
+        - $ref: "#/components/parameters/Code"
+      responses:
+        "200":
+          description: Ссылка деактивирована
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkResponse"
+        "404":
+          description: Активная ссылка не найдена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: link not found
+        "500":
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /links/{code}/stats:
+    get:
+      tags:
+        - Links
+      summary: Получить статистику переходов по ссылке
+      parameters:
+        - $ref: "#/components/parameters/Code"
+      responses:
+        "200":
+          description: Статистика ссылки
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkStatsResponse"
+        "404":
+          description: Ссылка не найдена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: link not found
+        "500":
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /{code}:
+    get:
+      tags:
+        - Redirect
+      summary: Перейти по короткой ссылке
+      description: |
+        Выполняет redirect на оригинальный URL.
+
+        При первом переходе ссылка берется из PostgreSQL и сохраняется в Redis.
+        При следующих переходах оригинальный URL может быть получен из Redis-кэша.
+        Каждый успешный переход увеличивает `click_count`.
+      parameters:
+        - $ref: "#/components/parameters/Code"
+      responses:
+        "302":
+          description: Redirect на оригинальный URL
+          headers:
+            Location:
+              description: Оригинальный URL
+              schema:
+                type: string
+                example: "https://example.com/some/very/long/path"
+        "404":
+          description: Ссылка не найдена или деактивирована
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: link not found
+        "500":
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  parameters:
+    Code:
+      name: code
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        example: aB12xZ
+      description: Короткий код ссылки
+
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: ok
+        app:
+          type: string
+          example: url-shortener-api
+        database:
+          type: string
+          example: ok
+        redis:
+          type: string
+          example: ok
+      required:
+        - status
+        - app
+        - database
+        - redis
+
+    CreateLinkRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          format: uri
+          example: "https://example.com/some/very/long/path"
+      required:
+        - url
+
+    LinkResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: aB12xZ
+        original_url:
+          type: string
+          format: uri
+          example: "https://example.com/some/very/long/path"
+        short_url:
+          type: string
+          format: uri
+          example: "http://localhost:8080/aB12xZ"
+        is_active:
+          type: boolean
+          example: true
+        click_count:
+          type: integer
+          format: int64
+          example: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - code
+        - original_url
+        - short_url
+        - is_active
+        - click_count
+        - created_at
+        - updated_at
+
+    LinkStatsResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: aB12xZ
+        is_active:
+          type: boolean
+          example: true
+        click_count:
+          type: integer
+          format: int64
+          example: 5
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - code
+        - is_active
+        - click_count
+        - created_at
+        - updated_at
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          example: link not found
+      required:
+        - error
