@@ -30,3 +30,7 @@ func (r *Redis) GetOriginalURL(ctx context.Context, code string) (string, error)
 func (r *Redis) SetOriginalURL(ctx context.Context, code string, originalURL string, ttl time.Duration) error {
 	return r.Client.Set(ctx, linkKey(code), originalURL, ttl).Err()
 }
+
+func (r *Redis) DeleteOriginalURL(ctx context.Context, code string) error {
+	return r.Client.Del(ctx, linkKey(code)).Err()
+}

@@ -142,3 +142,35 @@ func (p *Postgres) GetLinkByCode(ctx context.Context, code string) (Link, error)
 
 	return link, nil
 }
+
+func (p *Postgres) DeactivateLink(ctx context.Context, code string) (Link, error) {
+	query := `
+		UPDATE links
+		SET is_active = FALSE,
+			updated_at = NOW()
+		WHERE code = $1 AND is_active = TRUE
+		RETURNING id::text, code, original_url, is_active, click_count, created_at, updated_at
+	`
+
+	var link Link
+
+	err := p.Pool.QueryRow(ctx, query, code).Scan(
+		&link.ID,
+		&link.Code,
+		&link.OriginalURL,
+		&link.IsActive,
+		&link.ClickCount,
+		&link.CreatedAt,
+		&link.UpdatedAt,
+	)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Link{}, ErrLinkNotFound
+		}
+
+		return Link{}, err
+	}
+
+	return link, nil
+}

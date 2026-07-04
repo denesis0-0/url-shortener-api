@@ -36,6 +36,7 @@ func (h *Handler) Routes() *http.ServeMux {
 	mux.HandleFunc("POST /links", h.createLinkHandler)
 	mux.HandleFunc("GET /links/{code}", h.getLinkHandler)
 	mux.HandleFunc("GET /links/{code}/stats", h.getLinkStatsHandler)
+	mux.HandleFunc("DELETE /links/{code}", h.deactivateLinkHandler)
 
 	mux.HandleFunc("GET /{code}", h.redirectHandler)
 
@@ -257,6 +258,32 @@ func (h *Handler) getLinkStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *Handler) deactivateLinkHandler(w http.ResponseWriter, r *http.Request) {
+	code := strings.TrimSpace(r.PathValue("code"))
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "code is required")
+		return
+	}
+
+	link, err := h.db.DeactivateLink(r.Context(), code)
+	if err != nil {
+		if errors.Is(err, storage.ErrLinkNotFound) {
+			writeError(w, http.StatusNotFound, "link not found")
+			return
+		}
+
+		log.Printf("failed to deactivate link: %v", err)
+		writeError(w, http.StatusInternalServerError, "failed to deactivate link")
+		return
+	}
+
+	if err := h.redis.DeleteOriginalURL(r.Context(), code); err != nil {
+		log.Printf("failed to delete link from redis cache: %v", err)
+	}
+
+	writeJSON(w, http.StatusOK, linkToResponse(r, link))
 }
 
 func isValidHTTPURL(rawURL string) bool {
